@@ -1,6 +1,7 @@
 import os
 from dotenv import load_dotenv
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from supabase import create_client, Client
 
@@ -12,12 +13,20 @@ supabase: Client = create_client(url, key)
 
 app = FastAPI()
 
-# This is the "order form" template for a new product
+# Allow the mobile app to connect
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 class Product(BaseModel):
     name: str
+    platform: str = "Store"
     url: str
+    original_price: float
     current_price: float
-    target_price: float
 
 @app.get("/")
 async def home():
