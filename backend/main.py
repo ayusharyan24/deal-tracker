@@ -18,7 +18,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
-from backend.ai.advisor import generate_category_advice, sync_ai_sale_intelligence
+from ai.advisor import generate_category_advice, sync_ai_sale_intelligence
 load_dotenv()
 
 url = os.getenv("SUPABASE_URL")
