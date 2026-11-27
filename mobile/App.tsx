@@ -3,19 +3,53 @@ import {
   StyleSheet,
   Text,
   View,
+  TextInput,
+  TouchableOpacity,
   FlatList,
   SafeAreaView,
-  ActivityIndicator,
-  TouchableOpacity,
-  Linking,
-  RefreshControl,
-  Platform,
-  ScrollView,
   Modal,
-  TextInput,
   Alert,
+  ActivityIndicator,
+  ScrollView,
+  Linking,
+  StatusBar,
+  RefreshControl,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
+
+// ⚠️ PASTE YOUR EXACT LAPTOP IP / BACKEND URL HERE:
+const BASE_URL = 'http://10.131.218.57:8000';
+
+const USER_STORAGE_KEY = '@deal_tracker_user';
+
+const CATEGORIES = [
+  'All',
+  'Electronics',
+  'Fashion',
+  'Home',
+  'Beauty',
+  'Sports',
+  'General',
+];
+
+interface UserProfile {
+  id: string;
+  name: string;
+  phone: string;
+}
+
+interface Product {
+  id: number;
+  name: string;
+  url: string;
+  platform?: string;
+  category?: string;
+  subcategory?: string;
+  current_price?: number;
+  original_price?: number;
+  user_id?: string;
+}
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -27,435 +61,508 @@ Notifications.setNotificationHandler({
   }),
 });
 
-const BASE_URL = 'http://10.79.232.57:8000';
-
-const CATEGORIES: Record<string, string[]> = {
-  All: ['All'],
-  Electronics: ['All', 'Mobiles', 'Laptops', 'Audio', 'Accessories', 'General'],
-  Fashion: ['All', 'Men', 'Women', 'Footwear', 'Watches', 'General'],
-  'Home Decor': ['All', 'Lighting', 'Furniture', 'Kitchen', 'General'],
-};
-
-type Product = {
-  id: number;
-  name: string;
-  platform: string;
-  category: string;
-  subcategory: string;
-  url: string;
-  original_price: number;
-  current_price: number;
-  last_notified_price: number | null;
-};
-
-type SaleSeason = {
-  id: number;
-  name: string;
-  platform: string;
-  category: string;
-  typical_month: string;
-  avg_discount_percent: number;
-  is_active: boolean;
-};
-
-type Advisory = {
-  category: string;
-  verdict: string;
-  expected_discount: number;
-  live_discount: number;
-  best_sale: string;
-  typical_month: string;
-  advice: string;
-  is_sale_live: boolean;
-};
-
 export default function App() {
+  // User / Onboarding State
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [nameInput, setNameInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  // Main App State
+  const [activeTab, setActiveTab] = useState<'home' | 'deals' | 'account'>('home');
   const [products, setProducts] = useState<Product[]>([]);
-  const [seasons, setSeasons] = useState<SaleSeason[]>([]);
-  const [advisory, setAdvisory] = useState<Advisory | null>(null);
-
-  const [selectedCategory, setSelectedCategory] = useState<string>('All');
-  const [selectedSubcategory, setSelectedSubcategory] = useState<string>('All');
-  const [discountedOnly, setDiscountedOnly] = useState<boolean>(false);
-
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [checkingPrices, setCheckingPrices] = useState(false);
 
-  // Add Product Modal state
+  // Add Product Modal State
   const [modalVisible, setModalVisible] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newUrl, setNewUrl] = useState('');
-  const [newPrice, setNewPrice] = useState('');
-  const [newCategory, setNewCategory] = useState('Electronics');
-  const [newSubcategory, setNewSubcategory] = useState('General');
+  const [urlInput, setUrlInput] = useState('');
+  const [manualName, setManualName] = useState('');
+  const [manualPrice, setManualPrice] = useState('');
+  const [manualCategory, setManualCategory] = useState('Electronics');
   const [saving, setSaving] = useState(false);
 
- // Setup Android notification channel & permission safely
+  // 1. Load saved user on startup
   useEffect(() => {
-    async function setupNotifications() {
+    const loadUser = async () => {
       try {
-        if (Platform.OS === 'android') {
-          await Notifications.setNotificationChannelAsync('price-alerts', {
-            name: 'Price & Offer Alerts',
-            importance: Notifications.AndroidImportance.MAX,
-          });
+        const saved = await AsyncStorage.getItem(USER_STORAGE_KEY);
+        if (saved) {
+          setUser(JSON.parse(saved));
         }
-        await Notifications.requestPermissionsAsync();
       } catch (e) {
-        console.log('Notification setup skipped in Expo Go:', e);
+        console.log('Failed to load user:', e);
+      } finally {
+        setAuthLoading(false);
       }
-    }
-    setupNotifications();
+    };
+    loadUser();
   }, []);
-     
 
-  // Zero-spam notification: only alert if price changed since last_notified_price
-  const checkAndNotify = async (items: Product[]) => {
-    for (const item of items) {
-      const lastNotified = item.last_notified_price ?? item.original_price;
-      if (item.current_price !== lastNotified) {
-        const diff = item.current_price - item.original_price;
-        const isDrop = diff < 0;
-        const title = isDrop
-          ? `📉 Price Dropped on ${item.platform}!`
-          : `📈 Price Changed on ${item.platform}`;
-        const body = `${item.name} is now ₹${item.current_price} (Original: ₹${item.original_price})`;
-
-        await Notifications.scheduleNotificationAsync({
-          content: { title, body, sound: true },
-          trigger: null,
-        });
-
-        // Acknowledge notification in backend so it never fires twice for the same price
-        fetch(`${BASE_URL}/products/${item.id}/ack-notification?price=${item.current_price}`, {
-          method: 'POST',
-        }).catch(() => {});
+  // 2. Register Push Token & Fetch Products when user logs in
+  const registerPushToken = async () => {
+    try {
+      const { status: existingStatus } = await Notifications.getPermissionsAsync();
+      let finalStatus = existingStatus;
+      if (existingStatus !== 'granted') {
+        const { status } = await Notifications.requestPermissionsAsync();
+        finalStatus = status;
       }
+      if (finalStatus !== 'granted') return;
+
+      const tokenData = await Notifications.getExpoPushTokenAsync();
+      await fetch(`${BASE_URL}/register-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: tokenData.data }),
+      });
+    } catch (err) {
+      console.log('Push token registration skipped:', err);
     }
   };
 
-  const fetchAllData = useCallback(async () => {
+  const fetchProducts = useCallback(async (userId: string) => {
     try {
-      setError(null);
-
-      // Build product filter query
-      const params = new URLSearchParams();
-      if (selectedCategory !== 'All') params.append('category', selectedCategory);
-      if (selectedSubcategory !== 'All') params.append('subcategory', selectedSubcategory);
-      if (discountedOnly) params.append('discounted_only', 'true');
-
-      const [prodRes, seasonRes] = await Promise.all([
-        fetch(`${BASE_URL}/products?${params.toString()}`),
-        fetch(`${BASE_URL}/seasons`),
-      ]);
-
-      const prodData: Product[] = await prodRes.json();
-      const seasonData: SaleSeason[] = await seasonRes.json();
-
-      setProducts(prodData);
-      setSeasons(seasonData);
-      checkAndNotify(prodData);
-
-      // Fetch AI Advisory for the active category (default to Electronics on "All")
-      const advCategory = selectedCategory === 'All' ? 'Electronics' : selectedCategory;
-      const advRes = await fetch(`${BASE_URL}/advisory/${encodeURIComponent(advCategory)}`);
-      const advData: Advisory = await advRes.json();
-      setAdvisory(advData);
+      setLoading(true);
+      const res = await fetch(`${BASE_URL}/products?user_id=${userId}`);
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        setProducts(data);
+      }
     } catch {
-      setError('Could not connect to backend. Make sure FastAPI is running on port 8000.');
+      Alert.alert('Connection Error', 'Could not reach the Deal Tracker server.');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [selectedCategory, selectedSubcategory, discountedOnly]);
+  }, []);
 
   useEffect(() => {
-    fetchAllData();
-  }, [fetchAllData]);
+    if (user?.id) {
+      fetchProducts(user.id);
+      registerPushToken();
+    }
+  }, [user, fetchProducts]);
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchAllData();
-  };
-
-  const handleAddProduct = async () => {
-    if (!newName.trim() || !newUrl.trim() || !newPrice.trim()) {
-      Alert.alert('Missing Info', 'Please enter product name, link, and current price.');
+  // 3. Login / Register Handler
+  const handleLogin = async () => {
+    if (!nameInput.trim() || phoneInput.trim().length < 8) {
+      Alert.alert('Missing Details', 'Please enter your name and a valid phone number.');
       return;
     }
-
-    const parsedPrice = parseFloat(newPrice);
-    if (isNaN(parsedPrice) || parsedPrice <= 0) {
-      Alert.alert('Invalid Price', 'Please enter a valid number for the price.');
-      return;
-    }
-
     try {
-      setSaving(true);
-      const res = await fetch(`${BASE_URL}/products`, {
+      setLoggingIn(true);
+      const res = await fetch(`${BASE_URL}/users/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: newName.trim(),
-          url: newUrl.trim(),
-          current_price: parsedPrice,
-          category: newCategory,
-          subcategory: newSubcategory,
+          name: nameInput.trim(),
+          phone: phoneInput.trim(),
         }),
       });
+      const data = await res.json();
+      if (!res.ok) {
+        Alert.alert('Sign In Failed', data.detail || 'Could not create account.');
+        return;
+      }
+      await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(data));
+      setUser(data);
+   } catch (err: any) {
+  Alert.alert('Connection Debug', `URL: ${BASE_URL}\nError: ${err?.message || String(err)}`);
+    } finally {
+      setLoggingIn(false);
+    }
+  };
 
-      if (!res.ok) throw new Error('Failed to save');
+  const handleLogout = async () => {
+    await AsyncStorage.removeItem(USER_STORAGE_KEY);
+    setUser(null);
+    setProducts([]);
+    setNameInput('');
+    setPhoneInput('');
+    setActiveTab('home');
+  };
 
+  // 4. Add Product Handler
+  const handleAddProduct = async () => {
+    if (!urlInput.trim() || !user) {
+      Alert.alert('URL Required', 'Paste an Amazon, Flipkart, or shopping link.');
+      return;
+    }
+    try {
+      setSaving(true);
+      const payload: Record<string, unknown> = {
+        url: urlInput.trim(),
+        category: manualCategory,
+        user_id: user.id,
+      };
+      if (manualName.trim()) payload.name = manualName.trim();
+      if (manualPrice.trim()) payload.current_price = parseFloat(manualPrice);
+
+      const res = await fetch(`${BASE_URL}/products`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        Alert.alert('Could Not Track', data.detail || 'Try entering name & price manually.');
+        return;
+      }
       setModalVisible(false);
-      setNewName('');
-      setNewUrl('');
-      setNewPrice('');
-      fetchAllData();
+      setUrlInput('');
+      setManualName('');
+      setManualPrice('');
+      fetchProducts(user.id);
     } catch {
-      Alert.alert('Error', 'Could not save product. Check backend connection.');
+      Alert.alert('Error', 'Could not save product.');
     } finally {
       setSaving(false);
     }
   };
 
-  const activeSeasons = seasons.filter((s) => s.is_active);
-  const subcategories = CATEGORIES[selectedCategory] || ['All'];
+  // 5. Manual Price Scan Handler
+  const handleCheckPrices = async () => {
+    if (!user) return;
+    try {
+      setCheckingPrices(true);
+      const res = await fetch(`${BASE_URL}/products/check-prices`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        Alert.alert('Scan Failed', data.detail || 'Could not check prices.');
+        return;
+      }
+      await fetchProducts(user.id);
+      Alert.alert(
+        'Price Scan Complete',
+        `Checked ${data.checked} items • ${data.updated} updated • ${data.drops} price drops`
+      );
+    } catch {
+      Alert.alert('Error', 'Could not connect to backend.');
+    } finally {
+      setCheckingPrices(false);
+    }
+  };
 
-  const renderHeader = () => (
-    <View>
-      {/* Top Brand Header + Add Button */}
-      <View style={styles.headerRow}>
-        <View style={styles.brandGroup}>
-          <View style={styles.logoCircle}>
-            <Text style={styles.logoText}>DT</Text>
-          </View>
-          <View>
-            <Text style={styles.headerTitle}>Deal Tracker</Text>
-            <Text style={styles.headerSubtitle}>Smart Price Intelligence</Text>
-          </View>
-        </View>
+  // Filter products for Home / Deals
+  const filteredProducts = products.filter((p) => {
+    const matchesSearch =
+      !searchQuery.trim() ||
+      (p.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (p.platform || '').toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesCategory =
+      selectedCategory === 'All' || (p.category || 'General') === selectedCategory;
+    const isDiscounted =
+      (p.original_price || 0) > (p.current_price || 0) && (p.current_price || 0) > 0;
+    const matchesTab = activeTab === 'deals' ? isDiscounted : true;
+    return matchesSearch && matchesCategory && matchesTab;
+  });
 
-        <TouchableOpacity style={styles.addButton} onPress={() => setModalVisible(true)}>
-          <Text style={styles.addButtonText}>+ Add</Text>
-        </TouchableOpacity>
+  // Loading Splash
+  if (authLoading) {
+    return (
+      <View style={styles.centerScreen}>
+        <ActivityIndicator size="large" color="#FF9900" />
       </View>
+    );
+  }
 
-      {/* Live Offer Season Banner */}
-      {activeSeasons.length > 0 && (
-        <View style={styles.seasonBanner}>
-          <Text style={styles.seasonTag}>🔥 LIVE OFFER SEASON</Text>
-          <Text style={styles.seasonTitle}>
-            {activeSeasons[0].name} on {activeSeasons[0].platform}
+  // ==================== ONBOARDING / LOGIN SCREEN ====================
+  if (!user) {
+    return (
+      <SafeAreaView style={styles.authContainer}>
+        <StatusBar barStyle="light-content" />
+        <View style={styles.authCard}>
+          <Text style={styles.authBrand}>
+            deal<Text style={{ color: '#FF9900' }}>tracker</Text>
           </Text>
-          <Text style={styles.seasonSub}>
-            Up to ~{activeSeasons[0].avg_discount_percent}% off on {activeSeasons[0].category}
+          <Text style={styles.authTagline}>
+            Your private AI price monitor. Track deals & get instant drop alerts.
+          </Text>
+
+          <Text style={styles.inputLabel}>Your Name</Text>
+          <TextInput
+            style={styles.authInput}
+            placeholder="e.g. Ayush Aryan"
+            placeholderTextColor="#71717A"
+            value={nameInput}
+            onChangeText={setNameInput}
+          />
+
+          <Text style={styles.inputLabel}>Phone Number</Text>
+          <TextInput
+            style={styles.authInput}
+            placeholder="e.g. 9876543210"
+            placeholderTextColor="#71717A"
+            keyboardType="phone-pad"
+            value={phoneInput}
+            onChangeText={setPhoneInput}
+          />
+
+          <TouchableOpacity
+            style={styles.amazonPrimaryBtn}
+            onPress={handleLogin}
+            disabled={loggingIn}
+          >
+            {loggingIn ? (
+              <ActivityIndicator color="#0F1111" />
+            ) : (
+              <Text style={styles.amazonPrimaryBtnText}>Continue to Deal Tracker</Text>
+            )}
+          </TouchableOpacity>
+
+          <Text style={styles.authFooter}>
+            Your tracked products are strictly private to your phone number.
           </Text>
         </View>
-      )}
+      </SafeAreaView>
+    );
+  }
 
-      {/* Main Category Tabs */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabRow}>
-        {Object.keys(CATEGORIES).map((cat) => {
-          const active = selectedCategory === cat;
-          return (
-            <TouchableOpacity
-              key={cat}
-              style={[styles.tabPill, active && styles.tabPillActive]}
-              onPress={() => {
-                setSelectedCategory(cat);
-                setSelectedSubcategory('All');
-              }}
-            >
-              <Text style={[styles.tabText, active && styles.tabTextActive]}>{cat}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </ScrollView>
+  // ==================== PRODUCT CARD (AMAZON DARK STYLE) ====================
+  const renderProductCard = ({ item }: { item: Product }) => {
+    const curr = item.current_price || 0;
+    const orig = item.original_price || curr;
+    const discountPct = orig > curr && orig > 0 ? Math.round(((orig - curr) / orig) * 100) : 0;
 
-      {/* Subcategory Tabs (shown when a specific category is selected) */}
-      {selectedCategory !== 'All' && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.subTabRow}>
-          {subcategories.map((sub) => {
-            const active = selectedSubcategory === sub;
-            return (
-              <TouchableOpacity
-                key={sub}
-                style={[styles.subPill, active && styles.subPillActive]}
-                onPress={() => setSelectedSubcategory(sub)}
-              >
-                <Text style={[styles.subText, active && styles.subTextActive]}>{sub}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-      )}
-
-      {/* Built-in AI Advisory Card */}
-      {advisory && (
-        <View
-          style={[
-            styles.advisoryCard,
-            advisory.is_sale_live ? styles.advisoryLive : styles.advisoryWait,
-          ]}
-        >
-          <View style={styles.advisoryTop}>
-            <Text style={styles.advisoryLabel}>🤖 AI BUY ADVISOR ({advisory.category})</Text>
-            <Text style={styles.advisoryVerdict}>{advisory.verdict}</Text>
+    return (
+      <View style={styles.productCard}>
+        <View style={styles.cardTopRow}>
+          <View style={styles.platformBadge}>
+            <Text style={styles.platformBadgeText}>
+              {(item.platform || 'STORE').toUpperCase()}
+            </Text>
           </View>
-          <Text style={styles.advisoryText}>{advisory.advice}</Text>
-          <Text style={styles.advisoryMeta}>
-            Live Drop: {advisory.live_discount}%  •  Expected Peak: {advisory.expected_discount}% ({advisory.typical_month})
-          </Text>
+          {discountPct > 0 && (
+            <View style={styles.dealBadge}>
+              <Text style={styles.dealBadgeText}>{discountPct}% OFF</Text>
+            </View>
+          )}
         </View>
-      )}
 
-      {/* Discounted Only Filter Toggle */}
-      <View style={styles.filterRow}>
-        <Text style={styles.sectionHeading}>Tracked Products ({products.length})</Text>
+        <Text style={styles.productTitle} numberOfLines={2}>
+          {item.name || 'Tracked Product'}
+        </Text>
+
+        <View style={styles.priceRow}>
+          <Text style={styles.currencySymbol}>₹</Text>
+          <Text style={styles.currentPrice}>
+            {curr > 0 ? curr.toLocaleString('en-IN') : '—'}
+          </Text>
+          {orig > curr && (
+            <Text style={styles.mrpText}>M.R.P: ₹{orig.toLocaleString('en-IN')}</Text>
+          )}
+        </View>
+
+        <Text style={styles.autoMonitorSub}>
+          ✓ Auto-checking price every 30 mins
+        </Text>
+
         <TouchableOpacity
-          style={[styles.toggleChip, discountedOnly && styles.toggleChipActive]}
-          onPress={() => setDiscountedOnly(!discountedOnly)}
+          style={styles.viewDealBtn}
+          onPress={() => item.url && Linking.openURL(item.url)}
         >
-          <Text style={[styles.toggleText, discountedOnly && styles.toggleTextActive]}>
-            {discountedOnly ? '✓ Discounts Only' : 'Show Discounts Only'}
-          </Text>
+          <Text style={styles.viewDealBtnText}>Open Store Page</Text>
         </TouchableOpacity>
       </View>
+    );
+  };
 
-      {error && <Text style={styles.error}>{error}</Text>}
-    </View>
-  );
-
+  // ==================== MAIN APP UI ====================
   return (
     <SafeAreaView style={styles.container}>
-      {loading ? (
-        <ActivityIndicator size="large" color="#38bdf8" style={{ marginTop: 80 }} />
+       <StatusBar barStyle="light-content" />
+
+      {/* Amazon-Style Top Header + Search Bar */}
+      <View style={styles.topHeader}>
+        <View style={styles.topBrandRow}>
+          <Text style={styles.headerBrand}>
+            deal<Text style={{ color: '#FF9900' }}>tracker</Text>
+          </Text>
+          <Text style={styles.greetingText}>Hi, {user.name.split(' ')[0]}</Text>
+        </View>
+
+        {activeTab !== 'account' && (
+          <View style={styles.searchBar}>
+            <Text style={styles.searchIcon}>🔍</Text>
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search your tracked products..."
+              placeholderTextColor="#9CA3AF"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+            />
+          </View>
+        )}
+      </View>
+
+      {/* ACCOUNT TAB */}
+      {activeTab === 'account' ? (
+        <ScrollView contentContainerStyle={styles.accountContainer}>
+          <View style={styles.profileCard}>
+            <View style={styles.avatarCircle}>
+              <Text style={styles.avatarText}>{user.name.charAt(0).toUpperCase()}</Text>
+            </View>
+            <View>
+              <Text style={styles.profileName}>{user.name}</Text>
+              <Text style={styles.profilePhone}>{user.phone}</Text>
+            </View>
+          </View>
+
+          <View style={styles.statsCard}>
+            <Text style={styles.statsTitle}>🤖 Background AI Monitor</Text>
+            <Text style={styles.statsSub}>
+              Active • Tracking {products.length} private products every 30 minutes.
+            </Text>
+            <TouchableOpacity
+              style={[styles.amazonPrimaryBtn, { marginTop: 14 }]}
+              onPress={handleCheckPrices}
+              disabled={checkingPrices}
+            >
+              <Text style={styles.amazonPrimaryBtnText}>
+                {checkingPrices ? 'Scanning Live Prices...' : '🔄 Run Instant Price Scan'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+            <Text style={styles.logoutBtnText}>Sign Out / Switch Account</Text>
+          </TouchableOpacity>
+        </ScrollView>
       ) : (
+        /* HOME & DEALS TABS */
         <FlatList
-          data={products}
-          keyExtractor={(item) => item.id.toString()}
-          ListHeaderComponent={renderHeader}
-          ListEmptyComponent={
-            <Text style={styles.emptyText}>No products found in this section yet. Tap + Add!</Text>
-          }
+          data={filteredProducts}
+          keyExtractor={(item) => String(item.id)}
+          renderItem={renderProductCard}
+          contentContainerStyle={styles.listContent}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#38bdf8" />
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                setRefreshing(true);
+                fetchProducts(user.id);
+              }}
+              tintColor="#FF9900"
+            />
           }
-          renderItem={({ item }) => {
-            const diff = item.current_price - item.original_price;
-            const isDrop = diff < 0;
-            const isIncrease = diff > 0;
-            const pct =
-              item.original_price > 0
-                ? Math.round((Math.abs(diff) / item.original_price) * 100)
-                : 0;
+          ListHeaderComponent={
+            <View>
+              {/* Horizontal Category Strip */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.categoryStrip}
+              >
+                {CATEGORIES.map((cat) => {
+                  const active = selectedCategory === cat;
+                  return (
+                    <TouchableOpacity
+                      key={cat}
+                      style={[styles.catPill, active && styles.catPillActive]}
+                      onPress={() => setSelectedCategory(cat)}
+                    >
+                      <Text style={[styles.catPillText, active && styles.catPillTextActive]}>
+                        {cat}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
 
-            return (
-              <View style={styles.card}>
-                <View style={styles.topRow}>
-                  <View style={styles.badgeGroup}>
-                    <View style={styles.platformBadge}>
-                      <Text style={styles.platformText}>{item.platform || 'Store'}</Text>
-                    </View>
-                    <Text style={styles.catTag}>
-                      {item.category} • {item.subcategory}
-                    </Text>
-                  </View>
-
-                  {isDrop && (
-                    <Text style={styles.dropBadge}>
-                      ▼ {pct}% (₹{Math.abs(diff).toFixed(0)} off)
-                    </Text>
-                  )}
-                  {isIncrease && (
-                    <Text style={styles.increaseBadge}>▲ +₹{diff.toFixed(0)}</Text>
-                  )}
-                  {diff === 0 && <Text style={styles.sameBadge}>● Same</Text>}
-                </View>
-
-                <Text style={styles.title}>{item.name}</Text>
-
-                <View style={styles.priceRow}>
-                  <View>
-                    <Text style={styles.priceLabel}>Real-Time Price</Text>
-                    <Text style={styles.currentPrice}>₹{item.current_price}</Text>
-                  </View>
-                  <View style={{ alignItems: 'flex-end' }}>
-                    <Text style={styles.priceLabel}>Original Price</Text>
-                    <Text style={styles.originalPrice}>₹{item.original_price}</Text>
-                  </View>
-                </View>
-
-                <TouchableOpacity
-                  style={styles.linkButton}
-                  onPress={() =>
-                    Linking.openURL(item.url).catch(() =>
-                      Alert.alert('Error', 'Could not open store link.')
-                    )
-                  }
-                >
-                  <Text style={styles.linkButtonText}>Open on {item.platform || 'Store'} →</Text>
-                </TouchableOpacity>
+              {/* Hero Deal Banner */}
+              <View style={styles.heroBanner}>
+                <Text style={styles.heroTag}>LIVE PRICE WATCH</Text>
+                <Text style={styles.heroTitle}>
+                  {activeTab === 'deals'
+                    ? 'Active Price Drops'
+                    : `Tracking ${products.length} Items`}
+                </Text>
+                <Text style={styles.heroSub}>
+                  We scan prices in the background and alert you the moment they drop.
+                </Text>
               </View>
-            );
-          }}
+            </View>
+          }
+          ListEmptyComponent={
+            loading ? (
+              <ActivityIndicator size="large" color="#FF9900" style={{ marginTop: 40 }} />
+            ) : (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyTitle}>No products tracked yet</Text>
+                <Text style={styles.emptySub}>
+                  Tap "+ Track" below to paste an Amazon or Flipkart link.
+                </Text>
+              </View>
+            )
+          }
         />
       )}
 
-      {/* + Add Product Modal */}
+      {/* Amazon-Style Bottom Navigation Bar */}
+      <View style={styles.bottomNav}>
+        <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('home')}>
+          <Text style={[styles.navIcon, activeTab === 'home' && styles.navActive]}>🏠</Text>
+          <Text style={[styles.navLabel, activeTab === 'home' && styles.navActive]}>Home</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('deals')}>
+          <Text style={[styles.navIcon, activeTab === 'deals' && styles.navActive]}>🔥</Text>
+          <Text style={[styles.navLabel, activeTab === 'deals' && styles.navActive]}>Deals</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.navAddBtn} onPress={() => setModalVisible(true)}>
+          <Text style={styles.navAddBtnText}>+ Track</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.navItem} onPress={() => setActiveTab('account')}>
+          <Text style={[styles.navIcon, activeTab === 'account' && styles.navActive]}>👤</Text>
+          <Text style={[styles.navLabel, activeTab === 'account' && styles.navActive]}>
+            Account
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* ADD PRODUCT MODAL */}
       <Modal visible={modalVisible} animationType="slide" transparent>
         <View style={styles.modalOverlay}>
-          <View style={styles.modalBox}>
-            <Text style={styles.modalTitle}>Track New Product</Text>
-            <Text style={styles.modalSub}>
-              Paste any Amazon, Flipkart, Myntra, Meesho, Ajio, or Croma link.
-            </Text>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Track a New Product</Text>
 
+            <Text style={styles.inputLabel}>Product Link *</Text>
             <TextInput
-              style={styles.input}
-              placeholder="Product Name (e.g. Sony WH-1000XM5)"
-              placeholderTextColor="#64748b"
-              value={newName}
-              onChangeText={setNewName}
-            />
-            <TextInput
-              style={styles.input}
-              placeholder="Paste Shopping Link (https://...)"
-              placeholderTextColor="#64748b"
-              value={newUrl}
-              onChangeText={setNewUrl}
+              style={styles.authInput}
+              placeholder="Paste Amazon / Flipkart URL"
+              placeholderTextColor="#71717A"
+              value={urlInput}
+              onChangeText={setUrlInput}
               autoCapitalize="none"
             />
+
+            <Text style={styles.inputLabel}>Product Name (Optional fallback)</Text>
             <TextInput
-              style={styles.input}
-              placeholder="Current Price in ₹ (locked as Original Price)"
-              placeholderTextColor="#64748b"
-              keyboardType="numeric"
-              value={newPrice}
-              onChangeText={setNewPrice}
+              style={styles.authInput}
+              placeholder="e.g. Sony WH-1000XM5"
+              placeholderTextColor="#71717A"
+              value={manualName}
+              onChangeText={setManualName}
             />
 
-            {/* Category Picker inside Modal */}
-            <Text style={styles.modalLabel}>Category</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
-              {['Electronics', 'Fashion', 'Home Decor'].map((cat) => (
-                <TouchableOpacity
-                  key={cat}
-                  style={[styles.tabPill, newCategory === cat && styles.tabPillActive]}
-                  onPress={() => {
-                    setNewCategory(cat);
-                    setNewSubcategory('General');
-                  }}
-                >
-                  <Text style={[styles.tabText, newCategory === cat && styles.tabTextActive]}>
-                    {cat}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+            <Text style={styles.inputLabel}>Current Price ₹ (Optional fallback)</Text>
+            <TextInput
+              style={styles.authInput}
+              placeholder="e.g. 24999"
+              placeholderTextColor="#71717A"
+              keyboardType="numeric"
+              value={manualPrice}
+              onChangeText={setManualPrice}
+            />
 
-            <View style={styles.modalActions}>
+            <View style={styles.modalBtnRow}>
               <TouchableOpacity
                 style={styles.cancelBtn}
                 onPress={() => setModalVisible(false)}
@@ -464,11 +571,15 @@ export default function App() {
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={styles.saveBtn}
+                style={[styles.amazonPrimaryBtn, { flex: 1 }]}
                 onPress={handleAddProduct}
                 disabled={saving}
               >
-                <Text style={styles.saveBtnText}>{saving ? 'Saving...' : 'Save & Track'}</Text>
+                {saving ? (
+                  <ActivityIndicator color="#0F1111" />
+                ) : (
+                  <Text style={styles.amazonPrimaryBtnText}>Start Tracking</Text>
+                )}
               </TouchableOpacity>
             </View>
           </View>
@@ -479,130 +590,282 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f172a', paddingTop: 42, paddingHorizontal: 14 },
-  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
-  brandGroup: { flexDirection: 'row', alignItems: 'center' },
-  logoCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: '#38bdf8',
-    justifyContent: 'center',
+  container: { flex: 1, backgroundColor: '#0F1111' },
+  centerScreen: {
+    flex: 1,
+    backgroundColor: '#0F1111',
     alignItems: 'center',
-    marginRight: 10,
+    justifyContent: 'center',
   },
-  logoText: { color: '#0f172a', fontSize: 18, fontWeight: '900' },
-  headerTitle: { fontSize: 22, fontWeight: '800', color: '#f8fafc' },
-  headerSubtitle: { fontSize: 12, color: '#94a3b8' },
-  addButton: { backgroundColor: '#38bdf8', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 },
-  addButtonText: { color: '#0f172a', fontWeight: '800', fontSize: 14 },
 
-  seasonBanner: {
-    backgroundColor: '#431407',
-    borderColor: '#f97316',
-    borderWidth: 1,
+  // Onboarding / Auth
+  authContainer: {
+    flex: 1,
+    backgroundColor: '#0F1111',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  authCard: {
+    backgroundColor: '#161B22',
     borderRadius: 14,
-    padding: 12,
-    marginBottom: 12,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: '#262C36',
   },
-  seasonTag: { color: '#fb923c', fontSize: 11, fontWeight: '800', marginBottom: 2 },
-  seasonTitle: { color: '#fff7ed', fontSize: 15, fontWeight: '800' },
-  seasonSub: { color: '#fed7aa', fontSize: 12, marginTop: 2 },
-
-  tabRow: { marginBottom: 8 },
-  tabPill: {
-    backgroundColor: '#1e293b',
+  authBrand: {
+    fontSize: 30,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    textAlign: 'center',
+    marginBottom: 6,
+  },
+  authTagline: {
+    color: '#9CA3AF',
+    textAlign: 'center',
+    fontSize: 13,
+    marginBottom: 22,
+  },
+  inputLabel: {
+    color: '#D1D5DB',
+    fontSize: 13,
+    fontWeight: '600',
+    marginBottom: 6,
+    marginTop: 10,
+  },
+  authInput: {
+    backgroundColor: '#0F1111',
+    borderWidth: 1,
+    borderColor: '#374151',
+    borderRadius: 8,
     paddingHorizontal: 14,
+    paddingVertical: 11,
+    color: '#FFFFFF',
+    fontSize: 14,
+  },
+  amazonPrimaryBtn: {
+    backgroundColor: '#FFD814',
+    paddingVertical: 13,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginTop: 18,
+  },
+  amazonPrimaryBtnText: {
+    color: '#0F1111',
+    fontWeight: '700',
+    fontSize: 15,
+  },
+  authFooter: {
+    color: '#6B7280',
+    fontSize: 11,
+    textAlign: 'center',
+    marginTop: 14,
+  },
+
+  // Top Header
+  topHeader: {
+    backgroundColor: '#131921',
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#232F3E',
+  },
+  topBrandRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  headerBrand: { fontSize: 22, fontWeight: '800', color: '#FFFFFF' },
+  greetingText: { color: '#D1D5DB', fontSize: 13, fontWeight: '600' },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1F2937',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#374151',
+  },
+  searchIcon: { fontSize: 15, marginRight: 8 },
+  searchInput: { flex: 1, color: '#FFFFFF', paddingVertical: 9, fontSize: 14 },
+
+  // Categories & Hero
+  categoryStrip: { paddingVertical: 12, gap: 8 },
+  catPill: {
+    backgroundColor: '#1B222C',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#2D3748',
+    marginRight: 8,
+  },
+  catPillActive: { backgroundColor: '#FF9900', borderColor: '#FF9900' },
+  catPillText: { color: '#D1D5DB', fontSize: 13, fontWeight: '600' },
+  catPillTextActive: { color: '#0F1111', fontWeight: '700' },
+
+  heroBanner: {
+    backgroundColor: '#1A222D',
+    borderRadius: 10,
+    padding: 14,
+    marginBottom: 14,
+    borderLeftWidth: 4,
+    borderLeftColor: '#FF9900',
+  },
+  heroTag: { color: '#FF9900', fontSize: 11, fontWeight: '800', letterSpacing: 0.8 },
+  heroTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', marginTop: 2 },
+  heroSub: { color: '#9CA3AF', fontSize: 12, marginTop: 4 },
+
+  // Product Cards
+  listContent: { paddingHorizontal: 14, paddingBottom: 90 },
+  productCard: {
+    backgroundColor: '#161B22',
+    borderRadius: 10,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#262C36',
+  },
+  cardTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  platformBadge: {
+    backgroundColor: '#232F3E',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 4,
+  },
+  platformBadgeText: { color: '#93C5FD', fontSize: 10, fontWeight: '700' },
+  dealBadge: {
+    backgroundColor: '#CC0C39',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 4,
+  },
+  dealBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  productTitle: {
+    color: '#F3F4F6',
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 20,
+    marginBottom: 8,
+  },
+  priceRow: { flexDirection: 'row', alignItems: 'baseline', marginBottom: 4 },
+  currencySymbol: { color: '#FFFFFF', fontSize: 14, fontWeight: '700', marginRight: 2 },
+  currentPrice: { color: '#FFFFFF', fontSize: 22, fontWeight: '800', marginRight: 10 },
+  mrpText: {
+    color: '#9CA3AF',
+    fontSize: 12,
+    textDecorationLine: 'line-through',
+  },
+  autoMonitorSub: { color: '#34D399', fontSize: 11, marginBottom: 12 },
+  viewDealBtn: {
+    backgroundColor: '#FFD814',
+    paddingVertical: 9,
+    borderRadius: 20,
+    alignItems: 'center',
+  },
+  viewDealBtnText: { color: '#0F1111', fontWeight: '700', fontSize: 13 },
+
+  // Account Tab
+  accountContainer: { padding: 16, paddingBottom: 100 },
+  profileCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#161B22',
+    padding: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#262C36',
+    marginBottom: 14,
+  },
+  avatarCircle: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#FF9900',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 14,
+  },
+  avatarText: { color: '#0F1111', fontSize: 20, fontWeight: '800' },
+  profileName: { color: '#FFFFFF', fontSize: 18, fontWeight: '700' },
+  profilePhone: { color: '#9CA3AF', fontSize: 13, marginTop: 2 },
+  statsCard: {
+    backgroundColor: '#161B22',
+    padding: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#262C36',
+    marginBottom: 16,
+  },
+  statsTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+  statsSub: { color: '#9CA3AF', fontSize: 13, marginTop: 4 },
+  logoutBtn: {
+    backgroundColor: '#1F2937',
+    paddingVertical: 13,
+    borderRadius: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#374151',
+  },
+  logoutBtnText: { color: '#F87171', fontWeight: '700', fontSize: 14 },
+
+  // Bottom Nav
+  bottomNav: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    alignItems: 'center',
+    backgroundColor: '#131921',
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#232F3E',
+  },
+  navItem: { alignItems: 'center' },
+  navIcon: { fontSize: 18, opacity: 0.65 },
+  navLabel: { color: '#9CA3AF', fontSize: 11, marginTop: 2 },
+  navActive: { color: '#FF9900', opacity: 1, fontWeight: '700' },
+  navAddBtn: {
+    backgroundColor: '#FF9900',
+    paddingHorizontal: 18,
     paddingVertical: 8,
     borderRadius: 20,
-    marginRight: 8,
-    borderWidth: 1,
-    borderColor: '#334155',
   },
-  tabPillActive: { backgroundColor: '#38bdf8', borderColor: '#38bdf8' },
-  tabText: { color: '#cbd5e1', fontWeight: '700', fontSize: 13 },
-  tabTextActive: { color: '#0f172a' },
+  navAddBtnText: { color: '#0F1111', fontWeight: '800', fontSize: 13 },
 
-  subTabRow: { marginBottom: 10 },
-  subPill: {
-    backgroundColor: '#0f172a',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 14,
-    marginRight: 6,
-    borderWidth: 1,
-    borderColor: '#334155',
+  // Empty & Modal
+  emptyBox: { alignItems: 'center', marginTop: 50, paddingHorizontal: 20 },
+  emptyTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  emptySub: { color: '#9CA3AF', fontSize: 13, textAlign: 'center', marginTop: 6 },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    justifyContent: 'flex-end',
   },
-  subPillActive: { borderColor: '#38bdf8', backgroundColor: '#1e293b' },
-  subText: { color: '#94a3b8', fontSize: 12, fontWeight: '600' },
-  subTextActive: { color: '#38bdf8' },
-
-  advisoryCard: { borderRadius: 14, padding: 12, marginBottom: 14, borderWidth: 1 },
-  advisoryLive: { backgroundColor: '#052e16', borderColor: '#22c55e' },
-  advisoryWait: { backgroundColor: '#172554', borderColor: '#3b82f6' },
-  advisoryTop: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
-  advisoryLabel: { color: '#94a3b8', fontSize: 11, fontWeight: '800' },
-  advisoryVerdict: { color: '#f8fafc', fontSize: 12, fontWeight: '900' },
-  advisoryText: { color: '#e2e8f0', fontSize: 13, lineHeight: 18 },
-  advisoryMeta: { color: '#94a3b8', fontSize: 11, marginTop: 6, fontWeight: '600' },
-
-  filterRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  sectionHeading: { color: '#f8fafc', fontSize: 15, fontWeight: '700' },
-  toggleChip: {
-    backgroundColor: '#1e293b',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+  modalCard: {
+    backgroundColor: '#161B22',
+    padding: 20,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    borderTopWidth: 1,
+    borderColor: '#374151',
+  },
+  modalTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '800', marginBottom: 8 },
+  modalBtnRow: { flexDirection: 'row', gap: 10, alignItems: 'center', marginTop: 6 },
+  cancelBtn: {
+    paddingVertical: 13,
+    paddingHorizontal: 18,
     borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#334155',
+    backgroundColor: '#262C36',
+    marginTop: 18,
   },
-  toggleChipActive: { backgroundColor: '#166534', borderColor: '#22c55e' },
-  toggleText: { color: '#cbd5e1', fontSize: 12, fontWeight: '700' },
-  toggleTextActive: { color: '#dcfce7' },
-
-  card: {
-    backgroundColor: '#1e293b',
-    padding: 14,
-    borderRadius: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#334155',
-  },
-  topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  badgeGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  platformBadge: { backgroundColor: '#334155', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
-  platformText: { color: '#e2e8f0', fontSize: 11, fontWeight: '800' },
-  catTag: { color: '#94a3b8', fontSize: 11 },
-  dropBadge: { color: '#4ade80', fontWeight: '800', fontSize: 12 },
-  increaseBadge: { color: '#f87171', fontWeight: '800', fontSize: 12 },
-  sameBadge: { color: '#94a3b8', fontWeight: '600', fontSize: 12 },
-  title: { fontSize: 17, fontWeight: '700', color: '#ffffff', marginBottom: 12 },
-  priceRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 },
-  priceLabel: { fontSize: 11, color: '#94a3b8', marginBottom: 2 },
-  currentPrice: { fontSize: 21, fontWeight: '800', color: '#38bdf8' },
-  originalPrice: { fontSize: 15, fontWeight: '600', color: '#cbd5e1', textDecorationLine: 'line-through' },
-  linkButton: { backgroundColor: '#38bdf8', paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
-  linkButtonText: { color: '#0f172a', fontWeight: '800', fontSize: 14 },
-  emptyText: { color: '#94a3b8', textAlign: 'center', marginTop: 30, fontSize: 14 },
-  error: { color: '#f87171', fontSize: 13, marginBottom: 10 },
-
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.75)', justifyContent: 'center', padding: 18 },
-  modalBox: { backgroundColor: '#1e293b', borderRadius: 18, padding: 18, borderWidth: 1, borderColor: '#334155' },
-  modalTitle: { color: '#f8fafc', fontSize: 20, fontWeight: '800', marginBottom: 4 },
-  modalSub: { color: '#94a3b8', fontSize: 12, marginBottom: 14 },
-  modalLabel: { color: '#cbd5e1', fontSize: 12, fontWeight: '700', marginBottom: 6 },
-  input: {
-    backgroundColor: '#0f172a',
-    color: '#f8fafc',
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: '#334155',
-  },
-  modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 6 },
-  cancelBtn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 10, backgroundColor: '#334155' },
-  cancelBtnText: { color: '#e2e8f0', fontWeight: '700' },
-  saveBtn: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10, backgroundColor: '#38bdf8' },
-  saveBtnText: { color: '#0f172a', fontWeight: '800' },
+  cancelBtnText: { color: '#D1D5DB', fontWeight: '600' },
 });
