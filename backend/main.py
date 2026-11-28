@@ -226,49 +226,60 @@ async def save_tracked_product(req: SaveTrackedProductRequest):
             pass
 
     product_row = {
-        "user_id": req.user_id,
-        "title": req.title[:120],
-        "subtitle": req.subtitle[:120],
-        "category": req.category,
+        "user_id": str(req.user_id),
+        "title": (req.title or "Tracked Product")[:120],
+        "subtitle": (req.subtitle or "")[:120],
+        "category": req.category or "Electronics",
         "image_url": req.image_url,
         "source_url": req.source_url,
         "target_price": req.target_price,
         "lowest_price": req.lowest_price,
         "original_mrp": req.original_mrp,
-        "best_store": req.best_store,
+        "best_store": req.best_store or "Store",
         "badge_tag": "ALL-TIME LOW" if req.lowest_price else "TRACKING",
     }
 
-    created = supabase.table("tracked_products").insert(product_row).execute()
+    try:
+        created = supabase.table("tracked_products").insert(product_row).execute()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Supabase tracked_products error: {str(e)}")
+
+    if not created.data:
+        raise HTTPException(status_code=500, detail="Supabase returned empty row for tracked_products.")
+
     product = created.data[0]
     product_id = product["id"]
 
     saved_stores = []
     for s in req.stores:
-        listing_res = supabase.table("store_listings").insert({
-            "product_id": product_id,
-            **s.model_dump(),
-        }).execute()
-        if listing_res.data:
-            saved_stores.append(listing_res.data[0])
+        try:
+            listing_res = supabase.table("store_listings").insert({
+                "product_id": product_id,
+                **s.model_dump(),
+            }).execute()
+            if listing_res.data:
+                saved_stores.append(listing_res.data[0])
+        except Exception as e:
+            print("store_listings insert warning:", e)
 
-        # Record Day-1 baseline entry in tracked_price_history
-        supabase.table("tracked_price_history").insert({
-            "product_id": product_id,
-            "store_name": s.store_name,
-            "store_code": s.store_code,
-            "old_price": s.original_mrp,
-            "new_price": s.current_price,
-            "in_stock": s.in_stock,
-            "event_note": (
-                f"Tracking started on {s.store_name}"
-                if s.in_stock
-                else f"{s.store_name} initially Out of Stock"
-            ),
-        }).execute()
+        try:
+            supabase.table("tracked_price_history").insert({
+                "product_id": product_id,
+                "store_name": s.store_name,
+                "store_code": s.store_code,
+                "old_price": s.original_mrp,
+                "new_price": s.current_price,
+                "in_stock": s.in_stock,
+                "event_note": (
+                    f"Tracking started on {s.store_name}"
+                    if s.in_stock
+                    else f"{s.store_name} initially Out of Stock"
+                ),
+            }).execute()
+        except Exception as e:
+            print("tracked_price_history insert warning:", e)
 
     return {"product": product, "stores": saved_stores}
-
 
 @app.get("/api/tracked-products")
 async def get_tracked_products(
