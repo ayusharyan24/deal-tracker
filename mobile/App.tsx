@@ -19,7 +19,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 
 // ⚠️ PASTE YOUR EXACT LAPTOP IP / BACKEND URL HERE:
-const BASE_URL = 'http://10.131.218.57:8000';
+const BASE_URL = 'https://deal-tracker-zeta-two.vercel.app/';
 
 const USER_STORAGE_KEY = '@deal_tracker_user';
 

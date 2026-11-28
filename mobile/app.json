@@ -1,25 +1,35 @@
 {
   "expo": {
-    "name": "mobile",
+    "name": "Deal Tracker",
     "slug": "mobile",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
-    "ios": {
-      "supportsTablet": true
+"userInterfaceStyle": "dark",
+"splash": {
+  "image": "./assets/icon.png",
+  "resizeMode": "contain",
+  "backgroundColor": "#00050D"
+},
+"android": {
+  "package": "com.ayush.dealtracker",
+  "adaptiveIcon": {
+    "foregroundImage": "./assets/icon.png",
+    "backgroundColor": "#00050D"
+  }
+},
+    "runtimeVersion": {
+      "policy": "appVersion"
     },
-    "android": {
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
-      },
-      "predictiveBackGestureEnabled": false
+    "extra": {
+      "eas": {
+        "projectId": "a64ff14f-0b23-4d1d-8e88-563960064cfa"
+      }
     },
-    "web": {
-      "favicon": "./assets/favicon.png"
-    }
+    "owner": "ayusharyan24",
+    "updates": {
+      "url": "https://u.expo.dev/a64ff14f-0b23-4d1d-8e88-563960064cfa"
+    },
+    "ios": {}
   }
 }
